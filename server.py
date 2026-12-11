@@ -139,6 +139,18 @@ def recorder_loop():
         time.sleep(10)
 
 
+# A single corrupt Mode-S reply can carry an impossible altitude or speed
+# (e.g. 126,700 ft). Only values seen in two consecutive ticks count toward
+# the maxima: per pair the lower of both is used, so a one-off spike is
+# ignored while a real climb is only underestimated by one tick (10 s).
+MAX_PLAUSIBLE_ALT   = 60_000   # ft
+MAX_PLAUSIBLE_SPEED = 1_000    # kt
+
+
+def _plausible(value, limit):
+    return value if value and 0 < value <= limit else 0
+
+
 def _record_tick():
     now = int(time.time() * 1000)
     try:
@@ -151,8 +163,8 @@ def _record_tick():
     with _active_lock:
         for ac in flights:
             icao  = ac["hex"]
-            alt   = ac["alt"]   or 0
-            speed = ac["speed"] or 0
+            alt   = _plausible(ac["alt"],   MAX_PLAUSIBLE_ALT)
+            speed = _plausible(ac["speed"], MAX_PLAUSIBLE_SPEED)
             cs    = ac["callsign"] or ""
             sqk   = ac["squawk"]   or ""
             if icao not in _active:
@@ -161,15 +173,23 @@ def _record_tick():
                     "airline":   _airline_from_callsign(cs),
                     "first_seen": now,
                     "last_seen":  now,
-                    "max_alt":   alt,
-                    "max_speed": speed,
+                    "max_alt":   0,
+                    "max_speed": 0,
+                    "last_alt":   alt,
+                    "last_speed": speed,
                     "squawk":    sqk,
                 }
             else:
                 e = _active[icao]
                 e["last_seen"]  = now
-                e["max_alt"]    = max(e["max_alt"],   alt)
-                e["max_speed"]  = max(e["max_speed"], speed)
+                if alt:     # a tick without altitude does not break the pair
+                    if e["last_alt"]:
+                        e["max_alt"] = max(e["max_alt"], min(alt, e["last_alt"]))
+                    e["last_alt"] = alt
+                if speed:
+                    if e["last_speed"]:
+                        e["max_speed"] = max(e["max_speed"], min(speed, e["last_speed"]))
+                    e["last_speed"] = speed
                 if cs and not e["callsign"]:
                     e["callsign"] = cs
                     e["airline"]  = _airline_from_callsign(cs)

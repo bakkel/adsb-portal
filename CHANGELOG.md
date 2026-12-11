@@ -11,6 +11,8 @@
 - The raw FR24 log line in the map footer was removed; the footer now only lists the feeders.
 - The FR24 MLAT card explains the `mlat-disabled` state (MLAT not enabled for the receiver by Flightradar24) in plain language.
 - The feeder names in the map footer now link to each network's public website; the feeders page keeps the links to the station's own data. `/api/feeders` returns both (`home` and `url`).
+- Fix: the statistics showed impossible maximum altitudes (up to 126,700 ft) since the switch to dump1090-fa's `aircraft.json`, caused by single corrupt Mode-S replies. The recorder now ignores altitudes above 60,000 ft and speeds above 1,000 kt, and only counts a value toward an aircraft's maximum when it is confirmed by the next reading (the lower of two consecutive readings is used).
+- The browser tab title on the map page no longer includes the station alias; the header still shows it.
 
 ## 2026-11-21
 - Added a theme switcher to the header of every page, with built-in **Dark** (the existing look, still the default) and **Light** themes. The choice is remembered per browser, and the map tiles switch along (Esri Dark/Light Gray Canvas).

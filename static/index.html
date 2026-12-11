@@ -652,7 +652,6 @@ async function loadStation() {
   try {
     const { station } = await fetch('/api/station').then(r => r.json());
     if (station) {
-      document.title = `ADS-B Portal — ${station}`;
       document.getElementById('header-title').innerHTML =
         `&#9992; ADS-B Portal <span style="color:var(--accent)">${station}</span>`;
     }
