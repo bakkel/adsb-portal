@@ -13,12 +13,12 @@ A self-hosted web portal for your own ADS-B receiver on a Raspberry Pi. Shows li
 - **Popup** — callsign (link → flightradar24.com), ICAO, airline, altitude (m), selected altitude, vertical rate, speed (km/h), heading, category, squawk (clickable), signal strength, and an MLAT / TIS-B tag
 - **Aircraft details** — registration, type, operator and a military tag, looked up once per aircraft when you open its popup, from the [adsb.fi](https://adsb.fi/) open data API (optional, see `AIRCRAFT_INFO`)
 - **Feeders** — the footer lists the networks you feed (Flightradar24, FlightAware, adsb.fi, airplanes.live, ADS-B Exchange) with a live status dot, read locally on the Pi
+- **Feeders page** (`feeders.html`, linked from the footer and the statistics page) — per network its status and key numbers (aircraft tracked, messages and positions per second, range, MLAT), plus the FR24 feeder log in plain language
 - **Squawk codes page** (`squawk.html`) — explains emergency, VFR, IFR and military codes; popup links directly to the matching code
 - **Airport markers** — nearby airports with a toggle button (defaults to Dutch/Belgian airports — edit the `AIRPORTS` list in `index.html` for your own region)
 - **Emergency squawk highlighting** — 7700 / 7600 / 7500 highlighted in red on the map and table
 - **SQLite recorder** — every sighting stored with max altitude, max speed, callsign and airline
 - **Statistics page** (`stats.html`) — flights per hour, 30-day trend, top callsigns/airlines, recent flights (Chart.js)
-- **Feed status bar** — last 5 lines from the FR24 feeder systemd journal
 - **PWA** — installable as a home screen app on iPhone; full screen, dark status bar
 - **Mobile-friendly** — responsive layout, compact legend
 
@@ -30,7 +30,8 @@ Raspberry Pi
 ├── server.py (this portal)              :8081  ← serves the portal
 │   ├── GET /api/flights        → aircraft from dump1090-fa/readsb aircraft.json, or :8754/flights.json
 │   ├── GET /api/aircraft/<hex> → registration/type/operator from adsb.fi (cached)
-│   ├── GET /api/feeders        → status of each feeder, read locally
+│   ├── GET /api/feeders        → status of each feeder, read locally (?details=1 adds numbers)
+│   ├── GET /api/fr24log        → fr24feed's log, parsed and explained
 │   ├── GET /api/logs           → proxy to :8754/logs.bin
 │   ├── GET /api/stats          → SQLite aggregates
 │   └── GET /api/station        → feeder alias (e.g. "T-EHRD632") from :8754/config.json
@@ -143,9 +144,10 @@ adsb-portal/
 ├── Dockerfile              Container image for the portal (alternative to systemd)
 ├── docker-compose.yml      Runs the portal via Docker with network_mode: host
 ├── static/
-│   ├── index.html          Live map (home page: map + table + popup + altitude filter + feed log)
+│   ├── index.html          Live map (home page: map + table + popup + altitude filter + feeders)
 │   ├── stats.html          Statistics dashboard (Chart.js)
 │   ├── squawk.html         Squawk code explanations
+│   ├── feeders.html        Feeder status and FR24 feeder log
 │   ├── manifest.json       PWA manifest (home screen app)
 │   ├── icon-180.png        Apple touch icon
 │   ├── icon-192.png        PWA icon

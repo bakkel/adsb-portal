@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Feeders — ADS-B Portal</title>
+<style>
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+:root {
+  --bg:#0d1117; --bg2:#161b22; --bg3:#21262d; --border:#30363d;
+  --text:#e6edf3; --muted:#8b949e; --accent:#388bfd;
+  --green:#3fb950; --yellow:#d29922; --orange:#db6d28; --red:#f85149;
+}
+html,body { min-height:100%; background:var(--bg); color:var(--text); font-family:'Segoe UI',system-ui,sans-serif; font-size:13px; }
+
+header { display:flex; align-items:center; flex-wrap:wrap; gap:8px 16px; padding:8px 16px; background:var(--bg2); border-bottom:1px solid var(--border); min-height:48px; }
+header h1 { font-size:16px; font-weight:600; white-space:nowrap; }
+header h1 span { color:var(--accent); }
+header h1 a { color:inherit; text-decoration:none; }
+header h1 a:hover { color:var(--accent); }
+.nav-link { color:var(--muted); text-decoration:none; font-size:12px; padding:4px 10px; border:1px solid var(--border); border-radius:6px; white-space:nowrap; }
+.nav-link:hover { color:var(--text); border-color:var(--accent); }
+#last-updated { margin-left:auto; color:var(--muted); font-size:11px; }
+
+main { padding:20px; max-width:1100px; margin:0 auto; }
+.intro { color:var(--muted); font-size:12px; margin-bottom:16px; line-height:1.5; }
+
+.box { background:var(--bg2); border:1px solid var(--border); border-radius:8px; padding:16px; margin-bottom:16px; }
+.box h2 { font-size:12px; font-weight:600; color:var(--muted); text-transform:uppercase; letter-spacing:.4px; }
+
+/* FEEDERS */
+.feeder-head { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:12px; }
+.feeder-head .name { font-size:15px; font-weight:600; }
+.feeder-head .detail { color:var(--muted); font-size:12px; flex:1; }
+.feeder-head a { color:var(--muted); text-decoration:none; font-size:12px; white-space:nowrap; }
+.feeder-head a:hover { color:var(--accent); }
+.fdot { display:inline-block; width:9px; height:9px; border-radius:50%; background:var(--muted); flex-shrink:0; }
+.fdot.ok    { background:var(--green);  box-shadow:0 0 4px var(--green); }
+.fdot.warn  { background:var(--yellow); }
+.fdot.error { background:var(--red);    box-shadow:0 0 4px var(--red); }
+.stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:10px; }
+.stat { background:var(--bg3); border-radius:6px; padding:10px 12px; }
+.stat .label { font-size:10px; font-weight:600; color:var(--muted); text-transform:uppercase; letter-spacing:.4px; margin-bottom:4px; }
+.stat .value { font-size:20px; font-weight:700; line-height:1.1; }
+.stat .value.text { font-size:13px; font-weight:600; }
+.stat .sub { font-size:11px; color:var(--muted); margin-top:3px; }
+.stat.warn .value { color:var(--yellow); }
+
+/* LOG */
+.log-head { display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:6px; }
+.log-head h2 { flex:1; }
+.log-head label { color:var(--muted); font-size:11px; cursor:pointer; user-select:none; display:flex; align-items:center; gap:4px; }
+.log-note { color:var(--muted); font-size:11px; margin-bottom:10px; line-height:1.5; }
+table { width:100%; border-collapse:collapse; font-size:12px; }
+td { padding:5px 8px; border-bottom:1px solid var(--border); vertical-align:top; }
+tr:last-child td { border-bottom:none; }
+td.time { color:var(--muted); font-family:monospace; font-size:11px; white-space:nowrap; width:1%; }
+td.msg .raw { display:none; color:var(--muted); font-family:monospace; font-size:11px; margin-top:2px; }
+.show-raw td.msg .raw { display:block; }
+tr.k-send   td.msg { color:var(--text); }
+tr.k-filter td.msg { color:var(--accent); }
+tr.k-sync   td.msg { color:var(--muted); }
+tr.l-warning td.msg { color:var(--yellow); }
+tr.l-error   td.msg { color:var(--red); }
+.hide-routine tr.k-send, .hide-routine tr.k-sync { display:none; }
+.empty { color:var(--muted); font-size:12px; padding:6px 0; }
+
+@media (max-width: 768px) {
+  header { flex-wrap: wrap; height: auto; min-height: 44px; padding: 6px 10px; gap: 6px; }
+  header h1 { font-size: 13px; }
+  #last-updated { margin-left: 0; }
+  main { padding: 12px; }
+  .stats { grid-template-columns: 1fr 1fr; }
+  .stat .value { font-size: 17px; }
+}
+</style>
+<link rel="stylesheet" href="/themes.css">
+<script src="/theme.js"></script>
+</head>
+<body>
+<header>
+  <h1>&#9992; ADS-B Portal &mdash; <a href="/stats.html">Statistics</a> &rsaquo; <span>Feeders</span></h1>
+  <a class="nav-link" href="/">&#8592; ADS-B Portal</a>
+  <a class="nav-link" href="/stats.html">&#128202; Statistics</a>
+  <span id="last-updated"></span>
+</header>
+
+<main>
+  <p class="intro">The networks this station shares its data with. Status and numbers are read locally on the receiver, not from the networks' websites.</p>
+
+  <div id="feeders"><div class="box empty">Loading…</div></div>
+
+  <div class="box" id="log-box">
+    <div class="log-head">
+      <h2>Flightradar24 feeder log</h2>
+      <label><input type="checkbox" id="hide-routine"> Hide routine lines</label>
+      <label><input type="checkbox" id="show-raw"> Show original lines</label>
+    </div>
+    <p class="log-note">Flightradar24 only receives aircraft that it doesn't already get from other receivers nearby, so each update contains just a few aircraft. Newest first.</p>
+    <div id="log"><div class="empty">Loading…</div></div>
+  </div>
+
+  <footer style="text-align:center;padding:16px 0 8px;color:var(--muted);font-size:11px">
+    <a href="https://github.com/bakkel/adsb-portal" target="_blank" rel="noopener" style="color:var(--muted);text-decoration:none">GitHub ↗</a>
+  </footer>
+</main>
+
+<script>
+function esc(v) {
+  return String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function ago(unix) {
+  const s = Math.max(0, Math.round(Date.now() / 1000 - unix));
+  if (s < 60)    return `${s} s ago`;
+  if (s < 3600)  return `${Math.round(s / 60)} min ago`;
+  if (s < 86400) return `${Math.round(s / 3600)} h ago`;
+  return `${Math.round(s / 86400)} days ago`;
+}
+
+function statHTML(d) {
+  let value = d.value;
+  let sub   = d.sub || '';
+  if (d.time) {
+    if (value == null) value = ago(d.time);
+    else sub = `${sub} · ${ago(d.time)}`;
+  }
+  if (typeof value === 'number') value = value.toLocaleString('en-GB');
+  const isText = d.text || (typeof d.value === 'string' && d.value.length > 12) || (d.value == null && d.time);
+  return `<div class="stat${d.warn ? ' warn' : ''}">
+    <div class="label">${esc(d.label)}</div>
+    <div class="value${isText ? ' text' : ''}">${esc(value ?? '–')}</div>
+    ${sub ? `<div class="sub">${esc(sub)}</div>` : ''}
+  </div>`;
+}
+
+async function loadFeeders() {
+  try {
+    const feeders = await fetch('/api/feeders?details=1').then(r => r.json());
+    const el = document.getElementById('feeders');
+    if (!feeders.length) {
+      el.innerHTML = '<div class="box empty">No feeders detected.</div>';
+      return;
+    }
+    el.innerHTML = feeders.map(f => `
+      <div class="box">
+        <div class="feeder-head">
+          <span class="fdot ${esc(f.status)}"></span>
+          <span class="name">${esc(f.name)}</span>
+          <span class="detail">${f.details && f.details.length ? '' : esc(f.detail || f.status)}</span>
+          <a href="${esc(f.url)}" target="_blank" rel="noopener">Open ${esc(f.name)} ↗</a>
+        </div>
+        ${f.details && f.details.length ? `<div class="stats">${f.details.map(statHTML).join('')}</div>` : ''}
+      </div>`).join('');
+    document.getElementById('last-updated').textContent = 'Updated ' + new Date().toLocaleTimeString('en-GB');
+  } catch {
+    document.getElementById('last-updated').textContent = 'Connection error';
+  }
+}
+
+async function loadLog() {
+  const el = document.getElementById('log');
+  try {
+    const res = await fetch('/api/fr24log');
+    if (!res.ok) throw new Error(res.status);
+    const lines = await res.json();
+    if (!lines.length) { el.innerHTML = '<div class="empty">No log lines.</div>'; return; }
+    el.innerHTML = `<table><tbody>${lines.map(l => `
+      <tr class="k-${esc(l.kind)} l-${esc(l.level)}">
+        <td class="time">${esc(l.time.replace(/^\w{3}\s+\d+\s+/, ''))}</td>
+        <td class="msg">${esc(l.message)}<div class="raw">[${esc(l.part)}][${esc(l.level)}] ${esc(l.raw)}</div></td>
+      </tr>`).join('')}</tbody></table>`;
+  } catch {
+    document.getElementById('log-box').style.display = 'none';
+  }
+}
+
+const logEl = document.getElementById('log');
+const hideRoutine = document.getElementById('hide-routine');
+const showRaw     = document.getElementById('show-raw');
+hideRoutine.addEventListener('change', () => logEl.classList.toggle('hide-routine', hideRoutine.checked));
+showRaw.addEventListener('change',     () => logEl.classList.toggle('show-raw', showRaw.checked));
+
+loadFeeders();
+loadLog();
+setInterval(loadFeeders, 15000);
+setInterval(loadLog, 15000);
+</script>
+</body>
+</html>

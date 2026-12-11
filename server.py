@@ -419,35 +419,93 @@ def _established_remote_ips():
     return ips
 
 
-def _fr24_status():
+def _fr24_monitor():
     try:
         with urllib.request.urlopen(FR24_BASE + "/monitor.json", timeout=3) as r:
-            st = json.load(r).get("feed_status")
-        return ("ok" if st == "connected" else "error"), st
+            return json.load(r)
     except Exception:
-        return None, None
+        return None
+
+
+def _int(v):
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return None
+
+
+MLAT_PROBLEMS = {
+    "rx-incompatible": "input has no MLAT timestamps (use Beast instead of AVR)",
+}
+
+
+def _fr24_details(m):
+    """A few safe, readable fields from monitor.json (it also holds local IPs and more)."""
+    mlat_ok = str(m.get("mlat-ok", "")).upper() == "YES"
+    return [
+        {"label": "Aircraft tracked", "value": _int(m.get("feed_num_ac_tracked")),
+         "sub": f'{_int(m.get("feed_num_ac_adsb_tracked")) or 0} ADS-B · {_int(m.get("feed_num_ac_non_adsb_tracked")) or 0} other'},
+        {"label": "Last update sent", "value": _int(m.get("feed_last_ac_sent_num")), "sub": "aircraft",
+         "time": _int(m.get("feed_last_ac_sent_time"))},
+        {"label": "Connected since", "time": _int(m.get("feed_last_connected_time")),
+         "sub": f'{m.get("feed_current_mode") or "?"} to {m.get("feed_current_server") or "?"}'},
+        {"label": "MLAT", "value": "OK" if mlat_ok else "No",
+         "sub": "" if mlat_ok else MLAT_PROBLEMS.get(m.get("mlat_problem"), (m.get("mlat_problem") or "").replace("-", " ")),
+         "warn": not mlat_ok},
+    ]
+
+
+def _readsb_details(run_dir):
+    """Messages, positions and range from a readsb-based feed client's stats.json."""
+    try:
+        with open(os.path.join(run_dir, "stats.json")) as f:
+            st = json.load(f)
+    except Exception:
+        return []
+    m1, m15 = st.get("last1min", {}), st.get("last15min", {})
+    secs = max(1, (m15.get("end", 0) - m15.get("start", 0)) or 900)
+    out = [
+        {"label": "Aircraft", "value": st.get("aircraft_with_pos"),
+         "sub": f'with position · {st.get("aircraft_without_pos", 0)} without'},
+        {"label": "Messages", "value": round(m1.get("messages_valid", 0) / 60, 1), "sub": "per second (last minute)"},
+        {"label": "Positions", "value": round(m15.get("position_count_total", 0) / secs, 1), "sub": "per second (last 15 min)"},
+    ]
+    if m15.get("max_distance"):
+        out.append({"label": "Max range", "value": round(m15["max_distance"] / 1000), "sub": "km (last 15 min)"})
+    return out
 
 
 def _piaware_status():
+    """(state, detail, site_url, details) from PiAware's status file."""
     try:
         with open("/run/piaware/status.json") as f:
             st = json.load(f)
-        if time.time() - (st.get("time", 0) / 1000) > 300:
-            return "error", "status file is stale", None
-        adept = st.get("adept", {})
-        mlat  = st.get("mlat", {})
-        state = "ok" if adept.get("status") == "green" else "warn" if adept.get("status") == "amber" else "error"
-        detail = adept.get("message", "")
-        if mlat.get("message"):
-            detail += " · " + mlat["message"]
-        return state, detail, st.get("site_url")
     except FileNotFoundError:
-        return None, None, None
+        return None, None, None, []
     except Exception:
-        return "error", "status unreadable", None
+        return "error", "status unreadable", None, []
+    if time.time() - (st.get("time", 0) / 1000) > 300:
+        return "error", "status file is stale", st.get("site_url"), []
+    colour = {"green": "ok", "amber": "warn"}
+    adept = st.get("adept", {})
+    mlat  = st.get("mlat", {})
+    state = colour.get(adept.get("status"), "error")
+    detail = adept.get("message", "")
+    if mlat.get("message"):
+        detail += " · " + mlat["message"]
+    details = []
+    for key, label in (("radio", "Receiver"), ("adept", "Connection"), ("mlat", "MLAT")):
+        part = st.get(key) or {}
+        if part:
+            details.append({"label": label, "value": part.get("message", ""),
+                            "warn": colour.get(part.get("status")) != "ok", "text": True})
+    if st.get("cpu_temp_celcius") is not None:
+        details.append({"label": "CPU temperature", "value": round(st["cpu_temp_celcius"]),
+                        "sub": f'°C · load {st.get("cpu_load_percent", "?")}%'})
+    return state, detail, st.get("site_url"), details
 
 
-def get_feeders():
+def get_feeders(details=False):
     if not FEEDERS:
         return []
     wanted = list(FEEDER_DEFS) if FEEDERS == "auto" else [k.strip() for k in FEEDERS.split(",")]
@@ -457,13 +515,18 @@ def get_feeders():
         d = FEEDER_DEFS.get(key)
         if not d:
             continue
-        status, detail, url = None, None, d["url"]
+        status, detail, url, extra = None, None, d["url"], []
         if key == "fr24":
-            status, detail = _fr24_status()
+            m = _fr24_monitor()
+            if m:
+                detail = m.get("feed_status")
+                status = "ok" if detail == "connected" else "error"
+                extra = _fr24_details(m)
         elif key == "flightaware":
-            status, detail, site_url = _piaware_status()
+            status, detail, site_url, extra = _piaware_status()
             url = site_url or url
         else:
+            extra = _readsb_details(d["run"])
             if FEEDERS == "auto" and not os.path.isdir(d["run"]):
                 continue
             if conns is None:
@@ -474,9 +537,51 @@ def get_feeders():
                 detail = "connected" if status == "ok" else "not connected"
         if FEEDERS == "auto" and status is None:
             continue
-        out.append({"id": key, "name": d["name"], "url": url,
-                    "status": status or "unknown", "detail": detail or ""})
+        item = {"id": key, "name": d["name"], "url": url,
+                "status": status or "unknown", "detail": detail or ""}
+        if details:
+            item["details"] = extra
+        out.append(item)
     return out
+
+
+# ── FR24 FEEDER LOG ──────────────────────────────────────────────────────────
+#
+# fr24feed's logs.bin, made readable: timestamp, level and a plain-language
+# explanation for the common lines. The raw text stays available.
+
+LOG_RE   = re.compile(r"^(\w{3}\s+\d+\s+[\d:]+)\s+\S+\s+fr24feed\[\d+\]:\s+(?:\[(\w+)\])?(?:\[(\w)\])?(.*)$")
+LOG_EXPLAIN = (
+    (re.compile(r"^sent (\d+),(\d+) AC$"),
+     lambda m: f"Sent {m[1]} of {m[2]} aircraft to Flightradar24", "send"),
+    (re.compile(r"^filtering out (\d+) overlapping AC"),
+     lambda m: f"Skipped {m[1]} aircraft that other receivers already cover (saves bandwidth)", "filter"),
+    (re.compile(r"^syncing stream (async|result): (\d+)"),
+     lambda m: "Synchronising the data stream" if m[1] == "async" else
+               ("Data stream synchronised" if m[2] == "1" else "Data stream sync failed"), "sync"),
+)
+LOG_LEVELS = {"i": "info", "n": "notice", "w": "warning", "e": "error", "d": "debug"}
+
+
+def get_fr24_log(limit=100):
+    with urllib.request.urlopen(FR24_BASE + "/logs.bin", timeout=5) as r:
+        lines = r.read().decode("utf-8", "replace").splitlines()
+    out = []
+    for line in lines:
+        m = LOG_RE.match(line.strip())
+        if not m:
+            continue
+        stamp, part, level, text = m.groups()
+        text = text.strip()
+        kind, message = "other", text
+        for rx, explain, k in LOG_EXPLAIN:
+            mm = rx.match(text)
+            if mm:
+                kind, message = k, explain(mm)
+                break
+        out.append({"time": stamp, "part": part or "", "level": LOG_LEVELS.get(level, level or ""),
+                    "kind": kind, "message": message, "raw": text})
+    return out[-limit:][::-1]
 
 
 # ── STATS ─────────────────────────────────────────────────────────────────────
@@ -598,7 +703,12 @@ class ADSBHandler(http.server.SimpleHTTPRequestHandler):
                 self._json({"info": get_aircraft_info(hexid),
                             "source": {"name": "adsb.fi", "url": "https://adsb.fi/"}})
         elif self.path.startswith("/api/feeders"):
-            self._json(get_feeders())
+            self._json(get_feeders(details="details" in self.path))
+        elif self.path.startswith("/api/fr24log"):
+            try:
+                self._json(get_fr24_log())
+            except Exception as e:
+                self._error(502, str(e))
         elif self.path.startswith("/api/logs"):
             self._proxy(FR24_BASE + "/logs.bin")
         elif self.path.startswith("/api/stats"):
