@@ -109,7 +109,21 @@ td.alt   { font-family: monospace; }
   overflow: hidden; white-space: nowrap;
 }
 #log-bar span.label { color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .4px; flex-shrink: 0; }
-#log-entries { overflow: hidden; text-overflow: ellipsis; flex: 1; }
+#log-entries { overflow: hidden; text-overflow: ellipsis; flex: 1; min-width: 0; }
+#feeders { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
+#feeders:empty, #feeders:empty + .sep { display: none; }
+#feeders a { color: var(--muted); text-decoration: none; white-space: nowrap; }
+#feeders a:hover { color: var(--text); }
+#log-bar .sep { width: 1px; height: 14px; background: var(--border); flex-shrink: 0; }
+.fdot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--muted); margin-right: 4px; vertical-align: middle; }
+.fdot.ok    { background: var(--green); }
+.fdot.warn  { background: var(--yellow); }
+.fdot.error { background: var(--red); }
+.tag { display: inline-block; font-size: 9px; font-weight: 700; letter-spacing: .3px; padding: 0 4px; border-radius: 3px; margin-left: 4px; vertical-align: middle; border: 1px solid var(--border); color: var(--muted); line-height: 14px; }
+.tag.mil  { color: var(--orange); border-color: var(--orange); }
+.popup-info { color: var(--muted); font-size: 11px; margin-bottom: 4px; }
+.popup-src  { color: var(--muted); font-size: 10px; margin-top: 6px; }
+.popup-src a { color: var(--muted); }
 
 /* ── LEAFLET OVERRIDES ── */
 .leaflet-container { background: #1a1f2e; }
@@ -163,6 +177,8 @@ td.alt   { font-family: monospace; }
   td { padding: 4px 5px; font-size: 12px; }
   td.alt { font-size: 11px; }
   #log-bar { height: 28px; font-size: 9px; padding: 0 8px; gap: 6px; }
+  #log-bar .label, #log-entries, #log-bar .sep { display: none; }
+  #feeders { flex: 1; min-width: 0; overflow-x: auto; gap: 8px; scrollbar-width: none; }
   .leaflet-popup-content-wrapper { max-width: 260px; }
   .leaflet-popup-content { min-width: 0; }
 }
@@ -212,7 +228,9 @@ td.alt   { font-family: monospace; }
 </div>
 
 <div id="log-bar">
-  <span class="label">Feed</span>
+  <span class="label">Feeding to</span>
+  <span id="feeders"></span>
+  <span class="sep"></span>
   <span id="log-entries">loading…</span>
   <a href="https://github.com/bakkel/adsb-portal" target="_blank" rel="noopener" style="color:var(--muted);text-decoration:none;flex-shrink:0">GitHub ↗</a>
 </div>
@@ -224,8 +242,19 @@ const HISTORY_MS = 10 * 60 * 1000;
 const MAP_CENTER = [51.8133, 4.6903]; // ← station location [lat, lon]
 const MAP_ZOOM   = 8;
 
-// Field indices in flights.json
-const F = { ICAO:0, LAT:1, LON:2, TRACK:3, ALT:4, SPEED:5, SQK:6, TS:10, GROUND:14, VRATE:15, CS:16 };
+// /api/flights returns {source, now, aircraft: [{hex, callsign, lat, lon, track, alt (ft),
+// speed (kt), vrate (ft/min), squawk, ground, mlat, tisb, category, nav_alt (ft), rssi, emergency}]}
+
+const CATEGORIES = {
+  A1:'Light aircraft', A2:'Small aircraft', A3:'Large aircraft', A4:'Large aircraft (B757)',
+  A5:'Heavy aircraft', A6:'High performance', A7:'Helicopter', B1:'Glider',
+  B2:'Balloon / airship', B3:'Parachutist', B4:'Ultralight', B6:'Drone (UAV)',
+  B7:'Space vehicle', C1:'Emergency vehicle', C2:'Service vehicle', C3:'Obstacle',
+};
+
+function esc(v) {
+  return String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
 
 const EMERG_SQKS = { '7700':'EMERGENCY', '7600':'RADIO FAIL', '7500':'HIJACK' };
 const KNOWN_SQKS = new Set(['7700','7600','7500','7000','2000','1000','1200','0000','7001','7004','7777','7003','0021']);
@@ -295,8 +324,8 @@ const BANDS = [
 const activeBands = new Set(BANDS.map(b => b.key));
 
 function altBand(ac) {
-  if (ac[F.GROUND]) return 'ground';
-  const a = ac[F.ALT] || 0;
+  if (ac.ground) return 'ground';
+  const a = ac.alt || 0;
   if (a <=  3000) return 'low';
   if (a <= 10000) return 'mid1';
   if (a <= 20000) return 'mid2';
@@ -418,31 +447,78 @@ function fmtTrack(deg) {
 }
 
 function hasPos(ac) {
-  return ac[F.LAT] !== 0 || ac[F.LON] !== 0;
+  return ac.lat != null && ac.lon != null;
 }
 
-function popupHTML(ac) {
-  const cs      = ac[F.CS] || ac[F.ICAO].toUpperCase();
-  const airline = airlineFromCallsign(ac[F.CS]);
-  const sqk     = ac[F.SQK];
-  const emerg   = EMERG_SQKS[sqk] ? `<br><span style="color:var(--red);font-weight:700">&#9888; ${EMERG_SQKS[sqk]}</span>` : '';
-  const csLink  = `<a href="https://www.flightradar24.com/${cs}" target="_blank" style="color:var(--accent);text-decoration:none">${cs}</a>`;
+function fmtVrate(vr) {
+  if (vr == null) return '–';
+  if (Math.abs(vr) <= 128) return `${vrArrow(vr)} level`;
+  return `${vrArrow(vr)} ${Math.round(Math.abs(vr) * 0.00508 * 10) / 10} m/s`;
+}
+
+function popupRow(label, value) {
+  return `<tr><td style="color:var(--muted);padding-right:10px">${label}</td><td>${value}</td></tr>`;
+}
+
+function popupHTML(e) {
+  const ac      = e.data;
+  const hex     = ac.hex.toUpperCase();
+  const cs      = ac.callsign || hex;
+  const airline = airlineFromCallsign(ac.callsign);
+  const info    = e.info;
+  const sqk     = ac.squawk;
+  const emergTxt = EMERG_SQKS[sqk] || (ac.emergency ? ac.emergency.toUpperCase() : '');
+  const emerg   = emergTxt ? `<br><span style="color:var(--red);font-weight:700">&#9888; ${esc(emergTxt)}</span>` : '';
+  const csLink  = `<a href="https://www.flightradar24.com/${encodeURIComponent(cs)}" target="_blank" style="color:var(--accent);text-decoration:none">${esc(cs)}</a>`;
+  const tags    = (ac.mlat ? '<span class="tag" title="Position by multilateration">MLAT</span>' : '')
+                + (ac.tisb ? '<span class="tag" title="Position via TIS-B">TIS-B</span>' : '')
+                + (info && info.flags.includes('military') ? '<span class="tag mil">MILITARY</span>' : '');
+  let infoLine = '';
+  if (info) {
+    const parts = [info.registration, info.description || info.type].filter(Boolean).map(esc);
+    infoLine = `<div class="popup-info">${parts.join(' · ')}${info.operator ? `<br>${esc(info.operator)}` : ''}</div>`;
+  }
+  const cat = CATEGORIES[ac.category];
   return `
     <div style="margin-bottom:2px">
-      <b>${csLink}</b>&nbsp;<span style="color:var(--muted);font-size:11px">${ac[F.ICAO].toUpperCase()}</span>${emerg}
+      <b>${csLink}</b>&nbsp;<span style="color:var(--muted);font-size:11px">${hex}</span>${tags}${emerg}
     </div>
-    ${airline ? `<div style="color:var(--muted);font-size:11px;margin-bottom:4px">${airline}</div>` : ''}
+    ${airline ? `<div class="popup-info">${airline}</div>` : ''}
+    ${infoLine}
     <table style="margin-top:4px;border-spacing:0 2px">
-      <tr><td style="color:var(--muted);padding-right:10px">Altitude</td><td>${fmtAlt(ac[F.ALT], ac[F.GROUND])}</td></tr>
-      <tr><td style="color:var(--muted);padding-right:10px">Speed</td><td>${ac[F.SPEED] ? Math.round(ac[F.SPEED] * 1.852) + ' km/h' : '–'}</td></tr>
-      <tr><td style="color:var(--muted);padding-right:10px">Heading</td><td>${fmtTrack(ac[F.TRACK])}</td></tr>
-      ${sqk && sqk !== '0000' ? `<tr><td style="color:var(--muted);padding-right:10px">Squawk</td><td><a href="/squawk.html${sqkAnchor(sqk)}" target="_blank" style="color:var(--accent);text-decoration:none;font-family:monospace">${sqk}</a></td></tr>` : ''}
+      ${popupRow('Altitude', fmtAlt(ac.alt, ac.ground))}
+      ${ac.nav_alt && !ac.ground ? popupRow('Selected alt.', fmtAltPlain(ac.nav_alt)) : ''}
+      ${popupRow('Vertical', fmtVrate(ac.vrate))}
+      ${popupRow('Speed', ac.speed ? Math.round(ac.speed * 1.852) + ' km/h' : '–')}
+      ${popupRow('Heading', fmtTrack(ac.track))}
+      ${cat ? popupRow('Category', cat) : ''}
+      ${sqk && sqk !== '0000' ? popupRow('Squawk', `<a href="/squawk.html${sqkAnchor(sqk)}" target="_blank" style="color:var(--accent);text-decoration:none;font-family:monospace">${esc(sqk)}</a>`) : ''}
+      ${ac.rssi != null ? popupRow('Signal', `${ac.rssi.toFixed(1)} dBFS`) : ''}
     </table>
+    ${info ? `<div class="popup-src">Aircraft details: <a href="${esc(e.infoSource.url)}" target="_blank" rel="noopener">${esc(e.infoSource.name)}</a></div>` : ''}
   `;
 }
 
+// Registration / type / operator, fetched once per aircraft when its popup opens
+async function loadInfo(icao) {
+  const e = store.get(icao);
+  if (!e || e.infoState) return;
+  e.infoState = 'loading';
+  try {
+    const res = await fetch(`/api/aircraft/${icao}`);
+    if (!res.ok) { e.infoState = 'off'; return; }
+    const { info, source } = await res.json();
+    e.info = info; e.infoSource = source;
+    e.infoState = info ? 'done' : 'none';
+    if (e.marker && e.marker.isPopupOpen()) e.marker.setPopupContent(popupHTML(e));
+  } catch {
+    e.infoState = null;   // network error: retry on the next click
+  }
+}
+
 // ── AIRCRAFT UPDATE ──────────────────────────────────────
-function upsertAircraft(icao, ac, now) {
+function upsertAircraft(ac, now) {
+  const icao = ac.hex;
   if (!store.has(icao)) {
     store.set(icao, { data: ac, trail: [], marker: null, trailLine: null, firstSeen: now, lastSeen: now, markerOnMap: false });
   }
@@ -451,17 +527,19 @@ function upsertAircraft(icao, ac, now) {
   e.lastSeen = now;
 
   if (hasPos(ac)) {
-    const lat = ac[F.LAT], lon = ac[F.LON];
+    const lat = ac.lat, lon = ac.lon;
     e.trail.push({ lat, lon, ts: now });
     const cutoff = now - HISTORY_MS;
     e.trail = e.trail.filter(p => p.ts >= cutoff);
 
-    const icon = planeIcon(ac[F.TRACK], ac[F.ALT], ac[F.GROUND]);
+    const icon = planeIcon(ac.track, ac.alt, ac.ground);
     const band  = altBand(ac);
     const show  = activeBands.has(band);
     if (!e.marker) {
-      e.marker = L.marker([lat, lon], { icon, title: ac[F.CS] || icao })
-        .on('click', () => selectAircraft(icao));
+      e.marker = L.marker([lat, lon], { icon, title: ac.callsign || icao.toUpperCase() })
+        .bindPopup(() => popupHTML(e))
+        .on('click', () => selectAircraft(icao))
+        .on('popupopen', () => loadInfo(icao));
       if (show) { e.marker.addTo(map); e.markerOnMap = true; }
     } else {
       e.marker.setLatLng([lat, lon]);
@@ -469,7 +547,7 @@ function upsertAircraft(icao, ac, now) {
       if (show && !e.markerOnMap)  { e.marker.addTo(map); e.markerOnMap = true; }
       if (!show && e.markerOnMap)  { e.marker.remove();   e.markerOnMap = false; }
     }
-    e.marker.bindPopup(function(){ return popupHTML(e.data); });
+    if (e.marker.isPopupOpen()) e.marker.setPopupContent(popupHTML(e));
 
     const coords = e.trail.map(p => [p.lat, p.lon]);
     if (!e.trailLine) {
@@ -500,10 +578,10 @@ const tbody = document.getElementById('tbody');
 function sortedEntries() {
   const entries = [...store.values()];
   const cmp = {
-    'alt-desc':   (a, b) => (b.data[F.ALT]   || 0) - (a.data[F.ALT]   || 0),
-    'alt-asc':    (a, b) => (a.data[F.ALT]   || 0) - (b.data[F.ALT]   || 0),
-    'callsign':   (a, b) => (a.data[F.CS] || a.data[F.ICAO]).localeCompare(b.data[F.CS] || b.data[F.ICAO]),
-    'speed-desc': (a, b) => (b.data[F.SPEED] || 0) - (a.data[F.SPEED] || 0),
+    'alt-desc':   (a, b) => (b.data.alt   || 0) - (a.data.alt   || 0),
+    'alt-asc':    (a, b) => (a.data.alt   || 0) - (b.data.alt   || 0),
+    'callsign':   (a, b) => (a.data.callsign || a.data.hex).localeCompare(b.data.callsign || b.data.hex),
+    'speed-desc': (a, b) => (b.data.speed || 0) - (a.data.speed || 0),
   };
   return entries.sort(cmp[sortMode] || cmp['alt-desc']);
 }
@@ -514,12 +592,12 @@ function renderTable() {
 
   for (const e of rows) {
     const ac    = e.data;
-    const icao  = ac[F.ICAO];
-    const cs    = ac[F.CS];
-    const sqk   = ac[F.SQK];
+    const icao  = ac.hex;
+    const cs    = ac.callsign;
+    const sqk   = ac.squawk;
     const emerg = EMERG_SQKS[sqk];
     const pos   = hasPos(ac);
-    const color = altColor(ac[F.ALT], ac[F.GROUND]);
+    const color = altColor(ac.alt, ac.ground);
     const airline = airlineFromCallsign(cs);
 
     if (!activeBands.has(altBand(ac))) continue;
@@ -532,11 +610,11 @@ function renderTable() {
 
     tr.innerHTML = `
       <td class="callsign ${cs ? '' : 'nocs'}">
-        <span class="dot" style="background:${color}"></span>${cs || '–'}
+        <span class="dot" style="background:${color}"></span>${esc(cs) || '–'}${ac.mlat ? '<span class="tag" title="Position by multilateration">MLAT</span>' : ''}
       </td>
       <td class="icao">${icao.toUpperCase()}</td>
       <td class="airline">${airline || '–'}</td>
-      <td class="alt">${fmtAltPlain(ac[F.ALT], ac[F.GROUND])}</td>
+      <td class="alt">${fmtAltPlain(ac.alt, ac.ground)}</td>
     `;
     tr.addEventListener('click', () => selectAircraft(icao));
     frag.appendChild(tr);
@@ -566,8 +644,9 @@ function selectAircraft(icao) {
 function updateStats() {
   const total   = store.size;
   const withPos = [...store.values()].filter(e => hasPos(e.data)).length;
+  const mlat    = [...store.values()].filter(e => hasPos(e.data) && e.data.mlat).length;
   document.getElementById('stat-total').textContent = `${total} aircraft`;
-  document.getElementById('stat-pos').textContent   = `${withPos} with position (${Math.round(withPos/total*100)||0}%)`;
+  document.getElementById('stat-pos').textContent   = `${withPos} with position` + (mlat ? ` (${mlat} MLAT)` : ` (${Math.round(withPos/total*100)||0}%)`);
   document.getElementById('update-time').innerHTML =
     `<span id="feed-dot" class="ok"></span>${new Date().toLocaleTimeString('en-GB')}`;
 }
@@ -593,6 +672,18 @@ async function pollLogs() {
     document.getElementById('log-entries').textContent = last5.join('  •  ');
   } catch {
     document.getElementById('log-entries').textContent = 'Log unavailable';
+  }
+}
+
+// ── FEEDERS ──────────────────────────────────────────────
+async function loadFeeders() {
+  try {
+    const feeders = await fetch('/api/feeders').then(r => r.json());
+    document.getElementById('feeders').innerHTML = feeders.map(f =>
+      `<a href="${esc(f.url)}" target="_blank" rel="noopener" title="${esc(f.detail || f.status)}">` +
+      `<span class="fdot ${esc(f.status)}"></span>${esc(f.name)}</a>`).join('');
+  } catch {
+    setTimeout(loadFeeders, 10000);
   }
 }
 
@@ -636,14 +727,12 @@ if (toggleBtn) toggleBtn.addEventListener('click', toggleAirports);
 // ── POLL LOOP ────────────────────────────────────────────
 async function poll() {
   try {
-    const flights = await fetch('/api/flights').then(r => r.json());
-    const now     = Date.now();
-    const seen    = new Set();
+    const res = await fetch('/api/flights');
+    if (!res.ok) throw new Error(res.status);
+    const { aircraft } = await res.json();
+    const now = Date.now();
 
-    for (const [icao, ac] of Object.entries(flights)) {
-      seen.add(icao);
-      upsertAircraft(icao, ac, now);
-    }
+    for (const ac of aircraft) upsertAircraft(ac, now);
 
     removeStaleAircraft(now);
     renderTable();
@@ -662,8 +751,10 @@ document.getElementById('sort-select').addEventListener('change', e => {
 poll();
 pollLogs();
 loadStation();
+loadFeeders();
 setInterval(poll, POLL_MS);
 setInterval(pollLogs, 30000);
+setInterval(loadFeeders, 60000);
 </script>
 </body>
 </html>

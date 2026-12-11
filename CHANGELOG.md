@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-11
+- The map now reads aircraft from dump1090-fa's or readsb's `aircraft.json` when it is available (`AIRCRAFT_JSON`, default `auto`), instead of only `fr24feed`'s `flights.json`. This adds aircraft positioned by MLAT (results from FlightAware, adsb.fi and airplanes.live are fed back into dump1090-fa) and extra fields. Without dump1090-fa or readsb the portal keeps using `flights.json`.
+- `/api/flights` now returns a normalised JSON format (`{"source", "now", "aircraft": [...]}`) for both sources, instead of proxying `flights.json` as is. The recorder uses the same data.
+- The popup shows selected altitude, vertical rate, aircraft category, signal strength and an MLAT or TIS-B tag; the table marks MLAT positions, and the header counts them.
+- New: aircraft details (registration, type, operator, military tag) in the popup, looked up once per aircraft from the adsb.fi open data API via `GET /api/aircraft/<hex>`. Lookups are cached and limited to one per second, per adsb.fi's terms (personal, non-commercial use, with attribution). Disable with `AIRCRAFT_INFO=off`.
+- New: the footer lists the networks the station feeds, with a status dot (`GET /api/feeders`, `FEEDERS`, default `auto`). Status is read locally: `fr24feed`'s `monitor.json`, PiAware's status file, and an open connection to the feed servers of adsb.fi, airplanes.live and ADS-B Exchange. The FR24 log line is hidden on small screens to make room.
+- `docker-compose.yml` documents the optional read-only mounts for these sources.
+
 ## 2026-11-21
 - Added a theme switcher to the header of every page, with built-in **Dark** (the existing look, still the default) and **Light** themes. The choice is remembered per browser, and the map tiles switch along (Esri Dark/Light Gray Canvas).
 - Self-hosters can offer a third, custom theme with `THEME_CSS_URL` (plus optional `THEME_JS_URL`, `THEME_NAME`, `THEME_BASE`), and pick the default theme for new visitors with `DEFAULT_THEME`. Without these variables, the HTML is served exactly as the files on disk.

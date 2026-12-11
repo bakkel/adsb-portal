@@ -4,12 +4,15 @@ A self-hosted web portal for your own ADS-B receiver on a Raspberry Pi. Shows li
 
 ## Features
 
+- **Aircraft source** — reads `aircraft.json` from dump1090-fa or readsb when available (more aircraft, including MLAT positions, plus extra fields), and falls back to `fr24feed`'s `flights.json`
 - **Live map** (`index.html`) — Leaflet.js with Esri World Dark Gray Canvas tiles, aircraft icons with rotation, colored by altitude
 - **Station badge** — the header automatically shows your feeder's alias (e.g. `T-EHRD632`), read from `fr24feed`'s local `config.json` via `/api/station`. Only the alias is exposed — the sharing key never leaves the server.
 - **Altitude filter** — legend bands are clickable toggles; show/hide aircraft per altitude band on the map and table; "↺ All" resets; collapsed by default on mobile
 - **10-minute trails** — position history as polylines per aircraft
 - **Aircraft table** — columns: Callsign · ICAO · Airline · Altitude (meters); click to open the popup on the map
-- **Popup** — callsign (link → flightradar24.com), ICAO, airline, altitude (m), speed (km/h), heading, squawk (clickable)
+- **Popup** — callsign (link → flightradar24.com), ICAO, airline, altitude (m), selected altitude, vertical rate, speed (km/h), heading, category, squawk (clickable), signal strength, and an MLAT / TIS-B tag
+- **Aircraft details** — registration, type, operator and a military tag, looked up once per aircraft when you open its popup, from the [adsb.fi](https://adsb.fi/) open data API (optional, see `AIRCRAFT_INFO`)
+- **Feeders** — the footer lists the networks you feed (Flightradar24, FlightAware, adsb.fi, airplanes.live, ADS-B Exchange) with a live status dot, read locally on the Pi
 - **Squawk codes page** (`squawk.html`) — explains emergency, VFR, IFR and military codes; popup links directly to the matching code
 - **Airport markers** — nearby airports with a toggle button (defaults to Dutch/Belgian airports — edit the `AIRPORTS` list in `index.html` for your own region)
 - **Emergency squawk highlighting** — 7700 / 7600 / 7500 highlighted in red on the map and table
@@ -25,10 +28,12 @@ A self-hosted web portal for your own ADS-B receiver on a Raspberry Pi. Shows li
 Raspberry Pi
 ├── fr24feed (official FR24 feeder)      :8754  ← ADS-B receiver data
 ├── server.py (this portal)              :8081  ← serves the portal
-│   ├── GET /api/flights  → proxy to :8754/flights.json
-│   ├── GET /api/logs     → proxy to :8754/logs.bin
-│   ├── GET /api/stats    → SQLite aggregates
-│   └── GET /api/station  → feeder alias (e.g. "T-EHRD632") from :8754/config.json
+│   ├── GET /api/flights        → aircraft from dump1090-fa/readsb aircraft.json, or :8754/flights.json
+│   ├── GET /api/aircraft/<hex> → registration/type/operator from adsb.fi (cached)
+│   ├── GET /api/feeders        → status of each feeder, read locally
+│   ├── GET /api/logs           → proxy to :8754/logs.bin
+│   ├── GET /api/stats          → SQLite aggregates
+│   └── GET /api/station        → feeder alias (e.g. "T-EHRD632") from :8754/config.json
 └── fr24portal.db         (SQLite, created automatically)
 ```
 
@@ -37,6 +42,7 @@ The portal is served as static HTML from `static/` by a lightweight Python HTTP 
 ## Requirements
 
 - Raspberry Pi with the official FR24 feeder (`fr24feed`) on port 8754
+- Optional: dump1090-fa (PiAware) or readsb, for MLAT positions and extra fields
 - Python 3.7+
 
 ## Installation
@@ -75,6 +81,8 @@ Instead of the systemd service, you can run the portal in a container:
 docker compose up -d --build
 ```
 
+To use dump1090-fa's `aircraft.json` and show feeder status in the container, mount the relevant run directories read-only, e.g. `/run/dump1090-fa:/run/dump1090-fa:ro`, `/run/piaware:/run/piaware:ro`, `/run/adsbfi-feed:/run/adsbfi-feed:ro` (see the comments in `docker-compose.yml`). Alternatively, set `AIRCRAFT_JSON` to the HTTP URL of `aircraft.json` (dump1090-fa: `http://localhost:8080/data/aircraft.json`).
+
 This uses `network_mode: host`, so the container can reach `fr24feed` at `http://localhost:8754` on the same machine without extra network configuration — the same reason `fr24feed` itself isn't containerized: it needs direct USB SDR access. The SQLite database is persisted to `./data/fr24portal.db` via a bind mount.
 
 ## Configuration
@@ -85,6 +93,9 @@ At the top of `server.py` (or as environment variables, e.g. in `docker-compose.
 |---|---|---|
 | `PORT` | `8081` | Port the portal listens on |
 | `FR24_BASE` | `http://localhost:8754` | Local FR24 feeder address |
+| `AIRCRAFT_JSON` | `auto` | Aircraft source: a file path or `http(s)` URL of `aircraft.json`. `auto` tries `/run/dump1090-fa/aircraft.json`, `/run/readsb/aircraft.json` and similar; `fr24` uses `fr24feed`'s `flights.json` only. Falls back to `flights.json` if the file can't be read |
+| `AIRCRAFT_INFO` | `adsbfi` | Aircraft details in the popup from the [adsb.fi open data API](https://github.com/adsbfi/opendata) (personal, non-commercial use; max. 1 request per second; results cached). `off` disables all external lookups |
+| `FEEDERS` | `auto` | Feeders listed in the footer. `auto` detects installed ones; or a comma-separated list of `fr24`, `flightaware`, `adsbfi`, `airplaneslive`, `adsbexchange`; empty hides the list. Status comes from `fr24feed`'s `monitor.json`, PiAware's `/run/piaware/status.json`, and for the others an open connection to the aggregator's feed server (Linux `/proc/net/tcp`) |
 | `DB_PATH` | `<project dir>/fr24portal.db` | SQLite database location (`/data/fr24portal.db` in the Docker image) |
 | `UMAMI_SCRIPT_URL` | *(empty)* | Optional: URL of your [Umami](https://umami.is) tracking script, e.g. `https://umami.example.com/script.js` |
 | `UMAMI_WEBSITE_ID` | *(empty)* | Optional: your Umami website ID. The tracking script is only added to pages when both Umami variables are set |
@@ -103,7 +114,19 @@ const MAP_ZOOM   = 8;                 // ← initial zoom level
 
 ## Data format
 
-The FR24 feeder exposes aircraft as a JSON object, keyed by ICAO hex. Each value is an array:
+`/api/flights` returns one normalised format, whatever the source:
+
+```json
+{"source": "dump1090", "now": 1765450000.0, "aircraft": [
+  {"hex": "4840d6", "callsign": "KLM1234", "lat": 51.9, "lon": 4.4, "track": 270.0,
+   "alt": 12000, "speed": 280.0, "vrate": -640, "squawk": "1000", "ground": false,
+   "mlat": false, "tisb": false, "category": "A3", "nav_alt": 7000, "rssi": -18.5,
+   "emergency": ""}]}
+```
+
+Units are the ADS-B ones: altitude in feet, speed in knots, vertical rate in ft/min; the page converts them to metres and km/h. `lat`/`lon` are `null` without a recent position.
+
+The FR24 feeder (fallback source) exposes aircraft as a JSON object, keyed by ICAO hex. Each value is an array:
 
 ```
 [icao, lat, lon, track, alt_ft, speed_kts, squawk, ?, ?, ?, unix_ts, ?, ?, ?, on_ground, vrate_fpm, callsign]

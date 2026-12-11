@@ -9,10 +9,30 @@ import time
 import json
 import os
 import html
+import re
+import socket
 from datetime import datetime
 
 PORT       = int(os.environ.get("PORT", 8081))
 FR24_BASE  = os.environ.get("FR24_BASE", "http://localhost:8754")
+
+# Aircraft source. dump1090-fa / readsb write an aircraft.json that includes
+# MLAT positions and many more fields than fr24feed's flights.json.
+#   AIRCRAFT_JSON  file path or http(s) URL of aircraft.json; "auto" (default)
+#                  tries the usual paths below, "fr24" forces fr24feed's flights.json
+AIRCRAFT_JSON = os.environ.get("AIRCRAFT_JSON", "auto").strip()
+AIRCRAFT_JSON_PATHS = ("/run/dump1090-fa/aircraft.json", "/run/readsb/aircraft.json",
+                       "/run/dump1090/aircraft.json", "/run/dump1090-mutability/aircraft.json")
+
+# Optional aircraft details (registration, type, operator) from a public API.
+#   AIRCRAFT_INFO  "adsbfi" (default): adsb.fi open data, personal non-commercial use only
+#                  "off": no external lookups
+AIRCRAFT_INFO = os.environ.get("AIRCRAFT_INFO", "adsbfi").strip().lower()
+
+# Feeders listed in the footer, with live status where it can be read locally.
+#   FEEDERS  "auto" (default): detect installed feeders; or a comma-separated
+#            list of: fr24, flightaware, adsbfi, airplaneslive, adsbexchange; "" hides the list
+FEEDERS = os.environ.get("FEEDERS", "auto").strip().lower()
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 DB_PATH    = os.environ.get("DB_PATH") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "fr24portal.db")
 
@@ -52,8 +72,8 @@ BODY_INJECT = (
     + UMAMI_TAG
 )
 
-# Flights.json field indices
-F_ALT, F_SPEED, F_SQK, F_GROUND, F_VRATE, F_CS = 4, 5, 6, 14, 15, 16
+# fr24feed flights.json field indices
+F_ICAO, F_LAT, F_LON, F_TRACK, F_ALT, F_SPEED, F_SQK, F_GROUND, F_VRATE, F_CS = 0, 1, 2, 3, 4, 5, 6, 14, 15, 16
 
 AIRLINES = {
     "EZY":"easyJet","RYR":"Ryanair","KLM":"KLM Royal Dutch Airlines",
@@ -122,19 +142,19 @@ def recorder_loop():
 def _record_tick():
     now = int(time.time() * 1000)
     try:
-        with urllib.request.urlopen(FR24_BASE + "/flights.json", timeout=5) as r:
-            flights = json.load(r)
+        flights = get_aircraft()["aircraft"]
     except Exception:
         return
 
-    seen = set(flights.keys())
+    seen = {ac["hex"] for ac in flights}
 
     with _active_lock:
-        for icao, ac in flights.items():
-            alt   = ac[F_ALT]   or 0
-            speed = ac[F_SPEED] or 0
-            cs    = ac[F_CS]    or ""
-            sqk   = ac[F_SQK]  or ""
+        for ac in flights:
+            icao  = ac["hex"]
+            alt   = ac["alt"]   or 0
+            speed = ac["speed"] or 0
+            cs    = ac["callsign"] or ""
+            sqk   = ac["squawk"]   or ""
             if icao not in _active:
                 _active[icao] = {
                     "callsign":  cs,
@@ -180,6 +200,283 @@ def _flush(icao, e):
             db.commit()
     except Exception as ex:
         print(f"[db] flush {icao}: {ex}")
+
+
+# ── AIRCRAFT SOURCE ──────────────────────────────────────────────────────────
+#
+# Both sources are normalised to one format for /api/flights and the recorder:
+#   {"source": "dump1090" | "fr24", "now": <unix s>, "aircraft": [
+#     {"hex", "callsign", "lat", "lon", "track", "alt" (ft), "speed" (kt),
+#      "vrate" (ft/min), "squawk", "ground", "mlat", "tisb", "category",
+#      "nav_alt" (ft), "rssi" (dBFS), "emergency"}, ...]}
+
+def _num(v):
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def _aircraft_json_source():
+    if AIRCRAFT_JSON.lower() == "fr24" or not AIRCRAFT_JSON:
+        return None
+    if AIRCRAFT_JSON.lower() != "auto":
+        return AIRCRAFT_JSON
+    return next((p for p in AIRCRAFT_JSON_PATHS if os.path.isfile(p)), None)
+
+
+def _read_json(src, timeout=5):
+    if src.startswith(("http://", "https://")):
+        with urllib.request.urlopen(src, timeout=timeout) as r:
+            return json.load(r)
+    with open(src, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def _from_dump1090(d):
+    out = []
+    for a in d.get("aircraft", []):
+        hexid = (a.get("hex") or "").lower()
+        if not hexid or _num(a.get("seen")) is not None and a["seen"] > 60:
+            continue
+        has_pos = (_num(a.get("lat")) is not None and _num(a.get("lon")) is not None
+                   and (_num(a.get("seen_pos")) is None or a["seen_pos"] <= 60))
+        alt = a.get("alt_baro")
+        ground = alt == "ground"
+        if not _num(alt):
+            alt = _num(a.get("alt_geom"))
+        emergency = a.get("emergency")
+        out.append({
+            "hex":       hexid,
+            "callsign":  (a.get("flight") or "").strip(),
+            "lat":       a["lat"] if has_pos else None,
+            "lon":       a["lon"] if has_pos else None,
+            "track":     _num(a.get("track")) if _num(a.get("track")) is not None else _num(a.get("true_heading")),
+            "alt":       None if ground else alt,
+            "speed":     _num(a.get("gs")),
+            "vrate":     _num(a.get("baro_rate")) if _num(a.get("baro_rate")) is not None else _num(a.get("geom_rate")),
+            "squawk":    a.get("squawk") or "",
+            "ground":    ground,
+            "mlat":      "lat" in (a.get("mlat") or []),
+            "tisb":      "lat" in (a.get("tisb") or []),
+            "category":  a.get("category") or "",
+            "nav_alt":   _num(a.get("nav_altitude_mcp")) or _num(a.get("nav_altitude_fms")),
+            "rssi":      _num(a.get("rssi")),
+            "emergency": emergency if emergency and emergency != "none" else "",
+        })
+    return out
+
+
+def _from_fr24(flights):
+    out = []
+    for icao, ac in flights.items():
+        if not isinstance(ac, list) or len(ac) <= F_CS:
+            continue
+        has_pos = bool(ac[F_LAT] or ac[F_LON])
+        out.append({
+            "hex":       icao.lower(),
+            "callsign":  ac[F_CS] or "",
+            "lat":       ac[F_LAT] if has_pos else None,
+            "lon":       ac[F_LON] if has_pos else None,
+            "track":     ac[F_TRACK],
+            "alt":       ac[F_ALT] or None,
+            "speed":     ac[F_SPEED] or None,
+            "vrate":     ac[F_VRATE],
+            "squawk":    ac[F_SQK] or "",
+            "ground":    bool(ac[F_GROUND]),
+            "mlat":      False,
+            "tisb":      False,
+            "category":  "",
+            "nav_alt":   None,
+            "rssi":      None,
+            "emergency": "",
+        })
+    return out
+
+
+def get_aircraft():
+    src = _aircraft_json_source()
+    if src:
+        try:
+            return {"source": "dump1090", "now": time.time(), "aircraft": _from_dump1090(_read_json(src))}
+        except Exception as e:
+            print(f"[aircraft] {src}: {e} — falling back to fr24feed")
+    with urllib.request.urlopen(FR24_BASE + "/flights.json", timeout=5) as r:
+        return {"source": "fr24", "now": time.time(), "aircraft": _from_fr24(json.load(r))}
+
+
+# ── AIRCRAFT INFO (adsb.fi open data) ────────────────────────────────────────
+#
+# Registration, type and operator are not in your own ADS-B data. adsb.fi's
+# open data API returns them for aircraft it currently tracks. Terms: personal,
+# non-commercial use, cite adsb.fi with a link, max. 1 request per second.
+# Results (including "not found") are cached, so each aircraft is asked once.
+
+ADSBFI_HEX_URL  = "https://opendata.adsb.fi/api/v2/hex/{}"
+INFO_TTL        = 6 * 3600
+INFO_TTL_EMPTY  = 15 * 60
+_info_cache     = {}          # hex → (expires, info or None)
+_info_lock      = threading.Lock()
+_info_last_call = 0.0
+HEX_RE          = re.compile(r"^[0-9a-f]{6}$")
+DB_FLAGS        = {1: "military", 2: "interesting", 4: "pia", 8: "ladd"}
+
+
+def get_aircraft_info(hexid):
+    global _info_last_call
+    hexid = hexid.lower()
+    if AIRCRAFT_INFO != "adsbfi" or not HEX_RE.match(hexid):
+        return None
+    now = time.time()
+    with _info_lock:
+        hit = _info_cache.get(hexid)
+        if hit and hit[0] > now:
+            return hit[1]
+        # Respect the 1 request/second limit: callers wait their turn
+        wait = _info_last_call + 1.05 - now
+        if wait > 0:
+            time.sleep(wait)
+        _info_last_call = time.time()
+        try:
+            req = urllib.request.Request(ADSBFI_HEX_URL.format(hexid),
+                                         headers={"User-Agent": "adsb-portal"})
+            with urllib.request.urlopen(req, timeout=5) as r:
+                ac = (json.load(r).get("ac") or [None])[0]
+        except Exception as e:
+            print(f"[info] {hexid}: {e}")
+            return None          # not cached: try again on the next click
+        info = None
+        if ac and (ac.get("r") or ac.get("t")):
+            flags = ac.get("dbFlags") or 0
+            info = {
+                "registration": ac.get("r") or None,
+                "type":         ac.get("t") or None,
+                "description":  ac.get("desc") or None,
+                "operator":     ac.get("ownOp") or None,
+                "year":         ac.get("year") or None,
+                "flags":        [name for bit, name in DB_FLAGS.items() if flags & bit],
+            }
+        _info_cache[hexid] = (time.time() + (INFO_TTL if info else INFO_TTL_EMPTY), info)
+        if len(_info_cache) > 5000:
+            for k in [k for k, v in _info_cache.items() if v[0] <= time.time()]:
+                del _info_cache[k]
+        return info
+
+
+# ── FEEDERS ──────────────────────────────────────────────────────────────────
+#
+# Status is read locally, never from the feeder sites:
+#   fr24         fr24feed's monitor.json (feed_status)
+#   flightaware  PiAware's /run/piaware/status.json
+#   others       an established TCP connection to the aggregator's feed host,
+#                read from /proc/net/tcp (works on Linux, also with host networking)
+
+FEEDER_DEFS = {
+    "fr24":          {"name": "Flightradar24",  "url": "https://www.flightradar24.com/account/data-sharing"},
+    "flightaware":   {"name": "FlightAware",    "url": "https://www.flightaware.com/adsb/stats/"},
+    "adsbfi":        {"name": "adsb.fi",        "url": "https://adsb.fi/",
+                      "host": "feed.adsb.fi",        "run": "/run/adsbfi-feed"},
+    "airplaneslive": {"name": "airplanes.live", "url": "https://airplanes.live/myfeed/",
+                      "host": "feed.airplanes.live", "run": "/run/airplanes-feed"},
+    "adsbexchange":  {"name": "ADS-B Exchange", "url": "https://www.adsbexchange.com/myip/",
+                      "host": "feed1.adsbexchange.com", "run": "/run/adsbexchange-feed"},
+}
+_dns_cache = {}   # host → (expires, set of IPs)
+
+
+def _host_ips(host):
+    hit = _dns_cache.get(host)
+    if hit and hit[0] > time.time():
+        return hit[1]
+    try:
+        ips = {ai[4][0] for ai in socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)}
+    except Exception:
+        ips = set()
+    _dns_cache[host] = (time.time() + 600, ips)
+    return ips
+
+
+def _established_remote_ips():
+    """Remote IPs of all ESTABLISHED TCP connections, from /proc/net/tcp(6)."""
+    ips = set()
+    for path, v6 in (("/proc/net/tcp", False), ("/proc/net/tcp6", True)):
+        try:
+            with open(path) as f:
+                next(f)
+                for line in f:
+                    parts = line.split()
+                    if parts[3] != "01":
+                        continue
+                    addr = parts[2].split(":")[0]
+                    raw = bytes.fromhex(addr)
+                    if v6:
+                        raw = b"".join(raw[i:i+4][::-1] for i in range(0, 16, 4))
+                        ip = socket.inet_ntop(socket.AF_INET6, raw)
+                        if ip.startswith("::ffff:"):
+                            ip = ip[7:]
+                    else:
+                        ip = socket.inet_ntop(socket.AF_INET, raw[::-1])
+                    ips.add(ip)
+        except Exception:
+            pass
+    return ips
+
+
+def _fr24_status():
+    try:
+        with urllib.request.urlopen(FR24_BASE + "/monitor.json", timeout=3) as r:
+            st = json.load(r).get("feed_status")
+        return ("ok" if st == "connected" else "error"), st
+    except Exception:
+        return None, None
+
+
+def _piaware_status():
+    try:
+        with open("/run/piaware/status.json") as f:
+            st = json.load(f)
+        if time.time() - (st.get("time", 0) / 1000) > 300:
+            return "error", "status file is stale", None
+        adept = st.get("adept", {})
+        mlat  = st.get("mlat", {})
+        state = "ok" if adept.get("status") == "green" else "warn" if adept.get("status") == "amber" else "error"
+        detail = adept.get("message", "")
+        if mlat.get("message"):
+            detail += " · " + mlat["message"]
+        return state, detail, st.get("site_url")
+    except FileNotFoundError:
+        return None, None, None
+    except Exception:
+        return "error", "status unreadable", None
+
+
+def get_feeders():
+    if not FEEDERS:
+        return []
+    wanted = list(FEEDER_DEFS) if FEEDERS == "auto" else [k.strip() for k in FEEDERS.split(",")]
+    conns = None
+    out = []
+    for key in wanted:
+        d = FEEDER_DEFS.get(key)
+        if not d:
+            continue
+        status, detail, url = None, None, d["url"]
+        if key == "fr24":
+            status, detail = _fr24_status()
+        elif key == "flightaware":
+            status, detail, site_url = _piaware_status()
+            url = site_url or url
+        else:
+            if FEEDERS == "auto" and not os.path.isdir(d["run"]):
+                continue
+            if conns is None:
+                conns = _established_remote_ips()
+            ips = _host_ips(d["host"])
+            if ips and conns:
+                status = "ok" if ips & conns else "error"
+                detail = "connected" if status == "ok" else "not connected"
+        if FEEDERS == "auto" and status is None:
+            continue
+        out.append({"id": key, "name": d["name"], "url": url,
+                    "status": status or "unknown", "detail": detail or ""})
+    return out
 
 
 # ── STATS ─────────────────────────────────────────────────────────────────────
@@ -287,7 +584,21 @@ class ADSBHandler(http.server.SimpleHTTPRequestHandler):
 
     def do_GET(self):
         if self.path.startswith("/api/flights"):
-            self._proxy(FR24_BASE + "/flights.json")
+            try:
+                self._json(get_aircraft())
+            except Exception as e:
+                self._error(502, str(e))
+        elif self.path.startswith("/api/aircraft/"):
+            hexid = self.path.split("?")[0].rsplit("/", 1)[-1]
+            if AIRCRAFT_INFO != "adsbfi":
+                self._error(404, "aircraft info disabled")
+            elif not HEX_RE.match(hexid.lower()):
+                self._error(400, "invalid hex")
+            else:
+                self._json({"info": get_aircraft_info(hexid),
+                            "source": {"name": "adsb.fi", "url": "https://adsb.fi/"}})
+        elif self.path.startswith("/api/feeders"):
+            self._json(get_feeders())
         elif self.path.startswith("/api/logs"):
             self._proxy(FR24_BASE + "/logs.bin")
         elif self.path.startswith("/api/stats"):
@@ -330,15 +641,21 @@ class ADSBHandler(http.server.SimpleHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(data)
         except Exception as e:
-            self.send_response(502)
-            self.send_header("Content-Type", "text/plain")
-            self.end_headers()
-            self.wfile.write(str(e).encode())
+            self._error(502, str(e))
+
+    def _error(self, code, msg):
+        body = msg.encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "text/plain")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def _json(self, data):
         body = json.dumps(data, default=str).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Cache-Control", "no-cache")
         self.end_headers()

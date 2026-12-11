@@ -12,3 +12,11 @@ services:
       - FR24_BASE=http://localhost:8754
     volumes:
       - ./data:/data
+      # Optional: read dump1090-fa's aircraft.json (MLAT, extra fields) and
+      # show feeder status. Uncomment the ones installed on the host.
+      # - /run/dump1090-fa:/run/dump1090-fa:ro
+      # - /run/readsb:/run/readsb:ro
+      # - /run/piaware:/run/piaware:ro
+      # - /run/adsbfi-feed:/run/adsbfi-feed:ro
+      # - /run/airplanes-feed:/run/airplanes-feed:ro
+      # - /run/adsbexchange-feed:/run/adsbexchange-feed:ro
