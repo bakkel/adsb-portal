@@ -368,14 +368,21 @@ def get_aircraft_info(hexid):
 #   others       an established TCP connection to the aggregator's feed host,
 #                read from /proc/net/tcp (works on Linux, also with host networking)
 
+# "home" is the network's public site (footer links), "url" the page with
+# this receiver's own data (feeder page).
 FEEDER_DEFS = {
-    "fr24":          {"name": "Flightradar24",  "url": "https://www.flightradar24.com/account/data-sharing"},
-    "flightaware":   {"name": "FlightAware",    "url": "https://www.flightaware.com/adsb/stats/"},
-    "adsbfi":        {"name": "adsb.fi",        "url": "https://adsb.fi/",
+    "fr24":          {"name": "Flightradar24",  "home": "https://www.flightradar24.com/",
+                      "url": "https://www.flightradar24.com/account/data-sharing"},
+    "flightaware":   {"name": "FlightAware",    "home": "https://www.flightaware.com/",
+                      "url": "https://www.flightaware.com/adsb/stats/"},
+    "adsbfi":        {"name": "adsb.fi",        "home": "https://adsb.fi/",
+                      "url": "https://adsb.fi/",
                       "host": "feed.adsb.fi",        "run": "/run/adsbfi-feed"},
-    "airplaneslive": {"name": "airplanes.live", "url": "https://airplanes.live/myfeed/",
+    "airplaneslive": {"name": "airplanes.live", "home": "https://airplanes.live/",
+                      "url": "https://airplanes.live/myfeed/",
                       "host": "feed.airplanes.live", "run": "/run/airplanes-feed"},
-    "adsbexchange":  {"name": "ADS-B Exchange", "url": "https://www.adsbexchange.com/myip/",
+    "adsbexchange":  {"name": "ADS-B Exchange", "home": "https://www.adsbexchange.com/",
+                      "url": "https://www.adsbexchange.com/myip/",
                       "host": "feed1.adsbexchange.com", "run": "/run/adsbexchange-feed"},
 }
 _dns_cache = {}   # host → (expires, set of IPs)
@@ -538,7 +545,7 @@ def get_feeders(details=False):
                 detail = "connected" if status == "ok" else "not connected"
         if FEEDERS == "auto" and status is None:
             continue
-        item = {"id": key, "name": d["name"], "url": url,
+        item = {"id": key, "name": d["name"], "home": d["home"], "url": url,
                 "status": status or "unknown", "detail": detail or ""}
         if details:
             item["details"] = extra

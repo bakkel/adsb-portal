@@ -664,7 +664,7 @@ async function loadFeeders() {
   try {
     const feeders = await fetch('/api/feeders').then(r => r.json());
     document.getElementById('feeders').innerHTML = feeders.map(f =>
-      `<a href="${esc(f.url)}" target="_blank" rel="noopener" title="${esc(f.detail || f.status)}">` +
+      `<a href="${esc(f.home || f.url)}" target="_blank" rel="noopener" title="${esc(f.detail || f.status)}">` +
       `<span class="fdot ${esc(f.status)}"></span>${esc(f.name)}</a>`).join('');
   } catch {
     setTimeout(loadFeeders, 10000);
