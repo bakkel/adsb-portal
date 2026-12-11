@@ -436,6 +436,7 @@ def _int(v):
 
 MLAT_PROBLEMS = {
     "rx-incompatible": "input has no MLAT timestamps (use Beast instead of AVR)",
+    "mlat-disabled":   "not enabled for this receiver by Flightradar24",
 }
 
 

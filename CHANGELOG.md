@@ -9,6 +9,7 @@
 - `docker-compose.yml` documents the optional read-only mounts for these sources.
 - New **Feeders** page (`feeders.html`), linked from the footer ("Feeding to ›") and from the statistics page. It shows each network's status with key numbers — FR24: aircraft tracked, last update, connection, MLAT; FlightAware: receiver, connection, MLAT, CPU temperature; adsb.fi / airplanes.live / ADS-B Exchange: messages and positions per second and range — and the FR24 feeder log in plain language (`GET /api/fr24log`), with options to hide routine lines or show the original ones.
 - The raw FR24 log line in the map footer was removed; the footer now only lists the feeders.
+- The FR24 MLAT card explains the `mlat-disabled` state (MLAT not enabled for the receiver by Flightradar24) in plain language.
 
 ## 2026-11-21
 - Added a theme switcher to the header of every page, with built-in **Dark** (the existing look, still the default) and **Light** themes. The choice is remembered per browser, and the map tiles switch along (Esri Dark/Light Gray Canvas).
