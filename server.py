@@ -140,11 +140,19 @@ def recorder_loop():
 
 
 # A single corrupt Mode-S reply can carry an impossible altitude or speed
-# (e.g. 126,700 ft). Only values seen in two consecutive ticks count toward
-# the maxima: per pair the lower of both is used, so a one-off spike is
-# ignored while a real climb is only underestimated by one tick (10 s).
-MAX_PLAUSIBLE_ALT   = 60_000   # ft
-MAX_PLAUSIBLE_SPEED = 1_000    # kt
+# (e.g. 126,700 ft). Three checks keep such values out of the maxima:
+# - limits above any civil aircraft (business jets fly up to ~51,000 ft;
+#   jet-stream ground speeds stay below ~720 kt);
+# - a barometric altitude that differs more than MAX_BARO_GEOM_DIFF from the
+#   GNSS altitude of the same aircraft is ignored. Corrupt altitudes come from
+#   Mode-S surveillance replies without a real checksum, while the GNSS
+#   altitude comes from checksummed ADS-B messages (normally within ~1,000 ft);
+# - only values seen in two consecutive ticks count: per pair the lower of
+#   both is used, so a one-off spike is ignored while a real climb is only
+#   underestimated by one tick (10 s).
+MAX_PLAUSIBLE_ALT   = 52_000   # ft
+MAX_PLAUSIBLE_SPEED = 750      # kt
+MAX_BARO_GEOM_DIFF  = 3_000    # ft
 
 
 def _plausible(value, limit):
@@ -165,6 +173,9 @@ def _record_tick():
             icao  = ac["hex"]
             alt   = _plausible(ac["alt"],   MAX_PLAUSIBLE_ALT)
             speed = _plausible(ac["speed"], MAX_PLAUSIBLE_SPEED)
+            geom  = ac.get("alt_geom")
+            if alt and geom and abs(alt - geom) > MAX_BARO_GEOM_DIFF:
+                alt = 0
             cs    = ac["callsign"] or ""
             sqk   = ac["squawk"]   or ""
             if icao not in _active:
@@ -226,7 +237,8 @@ def _flush(icao, e):
 #
 # Both sources are normalised to one format for /api/flights and the recorder:
 #   {"source": "dump1090" | "fr24", "now": <unix s>, "aircraft": [
-#     {"hex", "callsign", "lat", "lon", "track", "alt" (ft), "speed" (kt),
+#     {"hex", "callsign", "lat", "lon", "track", "alt" (ft), "alt_geom" (ft,
+#      GNSS altitude, dump1090/readsb only), "speed" (kt),
 #      "vrate" (ft/min), "squawk", "ground", "mlat", "tisb", "category",
 #      "nav_alt" (ft), "rssi" (dBFS), "emergency"}, ...]}
 
@@ -270,6 +282,7 @@ def _from_dump1090(d):
             "lon":       a["lon"] if has_pos else None,
             "track":     _num(a.get("track")) if _num(a.get("track")) is not None else _num(a.get("true_heading")),
             "alt":       None if ground else alt,
+            "alt_geom":  None if ground else _num(a.get("alt_geom")),
             "speed":     _num(a.get("gs")),
             "vrate":     _num(a.get("baro_rate")) if _num(a.get("baro_rate")) is not None else _num(a.get("geom_rate")),
             "squawk":    a.get("squawk") or "",
@@ -297,6 +310,7 @@ def _from_fr24(flights):
             "lon":       ac[F_LON] if has_pos else None,
             "track":     ac[F_TRACK],
             "alt":       ac[F_ALT] or None,
+            "alt_geom":  None,
             "speed":     ac[F_SPEED] or None,
             "vrate":     ac[F_VRATE],
             "squawk":    ac[F_SQK] or "",

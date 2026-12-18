@@ -1,6 +1,8 @@
 # Changelog
 
 ## 2026-12-18
+- Fix: some impossible maximum altitudes (51,000–59,900 ft) and speeds (700–999 kt) still reached the statistics. The recorder now ignores a barometric altitude that differs more than 3,000 ft from the aircraft's GNSS altitude (`alt_geom`), and the limits are lowered to 52,000 ft and 750 kt.
+- `/api/flights` now also returns `alt_geom` (GNSS altitude in ft; `null` with `fr24feed` as source).
 - `deploy.sh` now uses the `adsb` SSH alias; the previous `flight` alias no longer exists.
 - Fix: `deploy.sh` excluded only `*.db`, so `rsync --delete` removed database backups (`*.db.bak-*`) and would also remove SQLite's `-wal`/`-shm` files on the target. It now also excludes `*.db-*` and `*.db.*`.
 
