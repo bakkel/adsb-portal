@@ -1,5 +1,8 @@
 # Changelog
 
+## 2026-12-18
+- `deploy.sh` now uses the `adsb` SSH alias; the previous `flight` alias no longer exists.
+
 ## 2026-12-11
 - The map now reads aircraft from dump1090-fa's or readsb's `aircraft.json` when it is available (`AIRCRAFT_JSON`, default `auto`), instead of only `fr24feed`'s `flights.json`. This adds aircraft positioned by MLAT (results from FlightAware, adsb.fi and airplanes.live are fed back into dump1090-fa) and extra fields. Without dump1090-fa or readsb the portal keeps using `flights.json`.
 - `/api/flights` now returns a normalised JSON format (`{"source", "now", "aircraft": [...]}`) for both sources, instead of proxying `flights.json` as is. The recorder uses the same data.
