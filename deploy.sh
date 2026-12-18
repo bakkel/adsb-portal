@@ -14,6 +14,8 @@ rsync -avz --delete \
   --exclude='__pycache__/' \
   --exclude='*.pyc' \
   --exclude='*.db' \
+  --exclude='*.db-*' \
+  --exclude='*.db.*' \
   --exclude='CLAUDE.md' \
   --exclude='adsb-receiver-piaware5.md' \
   ./ "$REMOTE:$REMOTE_DIR/"
