@@ -1,6 +1,7 @@
 # Changelog
 
 ## 2026-12-18
+- Fix: on the feeders page, the Flightradar24 feeder log disappeared for good after a single failed refresh (for example a short network hiccup or a tab in the background). It now keeps the last log with a short "Could not refresh" note, and comes back by itself on the next successful refresh. The box is only hidden while the log has never loaded.
 - Fix: some impossible maximum altitudes (51,000–59,900 ft) and speeds (700–999 kt) still reached the statistics. The recorder now ignores a barometric altitude that differs more than 3,000 ft from the aircraft's GNSS altitude (`alt_geom`), and the limits are lowered to 52,000 ft and 750 kt.
 - `/api/flights` now also returns `alt_geom` (GNSS altitude in ft; `null` with `fr24feed` as source).
 - `deploy.sh` now uses the `adsb` SSH alias; the previous `flight` alias no longer exists.

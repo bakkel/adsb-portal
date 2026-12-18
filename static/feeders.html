@@ -51,6 +51,7 @@ main { padding:20px; max-width:1100px; margin:0 auto; }
 .log-head h2 { flex:1; }
 .log-head label { color:var(--muted); font-size:11px; cursor:pointer; user-select:none; display:flex; align-items:center; gap:4px; }
 .log-note { color:var(--muted); font-size:11px; margin-bottom:10px; line-height:1.5; }
+.log-status { color:var(--muted); font-size:11px; }
 table { width:100%; border-collapse:collapse; font-size:12px; }
 td { padding:5px 8px; border-bottom:1px solid var(--border); vertical-align:top; }
 tr:last-child td { border-bottom:none; }
@@ -93,6 +94,7 @@ tr.l-error   td.msg { color:var(--red); }
   <div class="box" id="log-box">
     <div class="log-head">
       <h2>Flightradar24 feeder log</h2>
+      <span class="log-status" id="log-status"></span>
       <label><input type="checkbox" id="hide-routine"> Hide routine lines</label>
       <label><input type="checkbox" id="show-raw"> Show original lines</label>
     </div>
@@ -158,12 +160,21 @@ async function loadFeeders() {
   }
 }
 
+// A failed refresh keeps the last log on screen with a short note. The box is
+// only hidden while the log has never loaded (e.g. no fr24feed on this host).
+let logLoadedAt = null;
+
 async function loadLog() {
   const el = document.getElementById('log');
+  const box = document.getElementById('log-box');
+  const status = document.getElementById('log-status');
   try {
     const res = await fetch('/api/fr24log');
     if (!res.ok) throw new Error(res.status);
     const lines = await res.json();
+    logLoadedAt = new Date();
+    box.style.display = '';
+    status.textContent = '';
     if (!lines.length) { el.innerHTML = '<div class="empty">No log lines.</div>'; return; }
     el.innerHTML = `<table><tbody>${lines.map(l => `
       <tr class="k-${esc(l.kind)} l-${esc(l.level)}">
@@ -171,7 +182,11 @@ async function loadLog() {
         <td class="msg">${esc(l.message)}<div class="raw">[${esc(l.part)}][${esc(l.level)}] ${esc(l.raw)}</div></td>
       </tr>`).join('')}</tbody></table>`;
   } catch {
-    document.getElementById('log-box').style.display = 'none';
+    if (logLoadedAt) {
+      status.textContent = 'Could not refresh — showing the log from ' + logLoadedAt.toLocaleTimeString('en-GB');
+    } else {
+      box.style.display = 'none';
+    }
   }
 }
 
